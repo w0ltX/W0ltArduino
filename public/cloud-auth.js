@@ -2,11 +2,12 @@
   const API = (window.W0LT_CONFIG && window.W0LT_CONFIG.API_BASE) || "/api";
   let currentUser = null;
   let activeProjectId = null;
+  let homeTab = "mine"; // "mine" | "public"
 
   const style = document.createElement("style");
   style.textContent = `
     .w0lt-cloud-backdrop {
-      position: fixed; inset: 0; z-index: 1200;
+      position: fixed; inset: 0; z-index: 1300;
       background: rgba(8, 11, 16, 0.68); backdrop-filter: blur(4px);
       display: none; align-items: center; justify-content: center; padding: 16px;
     }
@@ -55,9 +56,67 @@
       font-size: 0.68rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;
       background: var(--accent); color: var(--accent-ink); text-transform: uppercase;
     }
+
+    /* Main Menu (Ana Menü) Dashboard */
+    .w0lt-home-overlay {
+      position: fixed; inset: 0; z-index: 1150;
+      background: var(--bg); color: var(--text);
+      display: none; flex-direction: column; overflow: hidden;
+    }
+    .w0lt-home-overlay.open { display: flex; }
+    .w0lt-home-topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 12px 24px; background: var(--bg-panel); border-bottom: 1px solid var(--border);
+      flex-shrink: 0; flex-wrap: wrap;
+    }
+    .w0lt-home-brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.15rem; }
+    .w0lt-home-body {
+      flex: 1; overflow-y: auto; padding: 24px; max-width: 1160px; width: 100%; margin: 0 auto;
+    }
+    .w0lt-home-hero {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      padding: 20px 24px; border-radius: 14px; background: var(--bg-panel);
+      border: 1px solid var(--border); margin-bottom: 20px; box-shadow: var(--shadow);
+    }
+    .w0lt-home-hero h2 { margin: 0 0 4px; font-size: 1.25rem; font-weight: 800; }
+    .w0lt-home-hero p { margin: 0; color: var(--text-muted); font-size: 0.86rem; }
+    .w0lt-home-nav {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      flex-wrap: wrap; margin-bottom: 16px;
+    }
+    .w0lt-home-tabbar { display: flex; gap: 8px; }
+    .w0lt-home-tab {
+      padding: 8px 16px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--bg-panel); color: var(--text-muted); font-weight: 700; cursor: pointer;
+    }
+    .w0lt-home-tab.active {
+      border-color: var(--accent2); color: var(--accent2); background: rgba(0, 229, 255, 0.1);
+    }
+    .w0lt-home-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px;
+    }
+    .w0lt-home-card {
+      background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .w0lt-home-card:hover { border-color: var(--accent2); transform: translateY(-2px); }
+    .w0lt-home-card.active-card { border-color: var(--accent); }
+    .w0lt-home-card-icon {
+      width: 38px; height: 38px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+      background: var(--bg-elev); border: 1px solid var(--border); font-size: 1.15rem;
+    }
+    .w0lt-home-card-title { font-weight: 800; font-size: 0.95rem; word-break: break-word; }
+    .w0lt-home-card-meta { font-size: 0.75rem; color: var(--text-muted); margin-top: 3px; }
+    .w0lt-home-card-actions { display: flex; gap: 6px; margin-top: 4px; }
+    .w0lt-home-empty {
+      padding: 36px 20px; text-align: center; border-radius: 12px;
+      background: var(--bg-panel); border: 1px dashed var(--border); color: var(--text-muted);
+    }
   `;
   document.head.appendChild(style);
 
+  // Auth / Account Modal
   const backdrop = document.createElement("div");
   backdrop.className = "w0lt-cloud-backdrop";
   backdrop.innerHTML = `<div class="w0lt-cloud-modal" role="dialog" aria-modal="true"></div>`;
@@ -68,8 +127,18 @@
     if (e.target === backdrop) closeModal();
   });
 
+  // Main Menu Overlay
+  const homeOverlay = document.createElement("div");
+  homeOverlay.id = "w0ltHomeOverlay";
+  homeOverlay.className = "w0lt-home-overlay";
+  document.body.appendChild(homeOverlay);
+
   function closeModal() {
     backdrop.classList.remove("open");
+  }
+
+  function closeHome() {
+    homeOverlay.classList.remove("open");
   }
 
   function toast(msg, type) {
@@ -115,7 +184,25 @@
       badge.textContent = "Buluttan yüklendi";
       badge.classList.remove("unsaved");
     }
-    toast("Bulut projesi yüklendi: " + (title || "Proje"));
+    toast("Proje yüklendi: " + (title || "Proje"));
+  }
+
+  function startNewProject() {
+    const W = window.__w0lt;
+    if (W && typeof W.applySnapshot === "function") {
+      W.pushHistory();
+      W.applySnapshot({
+        title: "Yeni Devre",
+        components: [],
+        wires: [],
+        code: "void setup() {\n  pinMode(13, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(13, HIGH);\n  delay(500);\n  digitalWrite(13, LOW);\n  delay(500);\n}\n",
+      });
+      const inp = document.getElementById("projectTitle");
+      if (inp) inp.value = "Yeni Devre";
+      activeProjectId = null;
+    }
+    closeHome();
+    toast("Yeni boş devre açıldı.");
   }
 
   function fmtDate(ts) {
@@ -166,6 +253,7 @@
       const payload = {
         id: asNew ? undefined : activeProjectId,
         title,
+        isPublic: true,
         data: getSnapshot(),
       };
       const res = await api("/projects", {
@@ -187,6 +275,168 @@
     }
   }
 
+  async function openProjectById(id) {
+    try {
+      const { project } = await api("/projects/" + id);
+      loadSnapshot(project.data, project.title, project.id);
+      closeModal();
+      closeHome();
+    } catch (err) {
+      toast(err.message, "warn");
+    }
+  }
+
+  // ===== ANA MENÜ (HOME DASHBOARD) =====
+  async function openHome() {
+    homeOverlay.classList.add("open");
+    renderHomeShell();
+    await loadHomeProjects();
+  }
+
+  function renderHomeShell() {
+    homeOverlay.innerHTML = `
+      <div class="w0lt-home-topbar">
+        <div class="w0lt-home-brand">
+          <svg width="28" height="28" viewBox="0 0 36 36" aria-hidden="true">
+            <rect x="2" y="2" width="32" height="32" rx="8" fill="#111622" stroke="#FFD600" stroke-width="2.2"/>
+            <path d="M5 19h6l3-10 5 17 4-11 2 4h6" fill="none" stroke="#00E5FF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="28" cy="9" r="2.6" fill="#FFD600"/>
+          </svg>
+          <span>W0ltArduino</span>
+          <span class="w0lt-cloud-badge">Ana Menü</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-cyan" id="homeBtnNew" type="button">➕ Yeni Devre</button>
+          <button class="btn" id="homeBtnEditor" type="button">▶ Editöre Dön</button>
+          <button class="btn ${currentUser ? "btn-cyan" : ""}" id="homeBtnAccount" type="button">
+            ${currentUser ? "👤 @" + escapeHtml(currentUser.username) : "👤 Giriş Yap / Kayıt Ol"}
+          </button>
+        </div>
+      </div>
+      <div class="w0lt-home-body">
+        <div class="w0lt-home-hero">
+          <div>
+            <h2>${currentUser ? "Hoş geldin, " + escapeHtml(currentUser.displayName) + " 👋" : "W0ltArduino Bulut Stüdyosu ⚡"}</h2>
+            <p>Devrelerini tasarla, simüle et ve Cloudflare bulutunda sakla. Yapılan projeleri aşağıdan açıp düzenleyebilirsin.</p>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="btn btn-run" id="homeHeroNew" type="button">➕ Yeni Proje Başlat</button>
+          </div>
+        </div>
+
+        <div class="w0lt-home-nav">
+          <div class="w0lt-home-tabbar">
+            <button class="w0lt-home-tab ${homeTab === "mine" ? "active" : ""}" data-htab="mine" type="button">☁️ Projelerim</button>
+            <button class="w0lt-home-tab ${homeTab === "public" ? "active" : ""}" data-htab="public" type="button">🌐 Tüm Yapılan Projeler</button>
+          </div>
+          <button class="btn btn-sm" id="homeBtnRefresh" type="button">↻ Yenile</button>
+        </div>
+
+        <div id="w0ltHomeGridWrap">
+          <div class="w0lt-home-empty">Projeler yükleniyor...</div>
+        </div>
+      </div>
+    `;
+
+    homeOverlay.querySelector("#homeBtnNew").onclick = startNewProject;
+    homeOverlay.querySelector("#homeHeroNew").onclick = startNewProject;
+    homeOverlay.querySelector("#homeBtnEditor").onclick = closeHome;
+    homeOverlay.querySelector("#homeBtnAccount").onclick = () => {
+      if (currentUser) openAccountModal();
+      else openAuthModal("login");
+    };
+    homeOverlay.querySelector("#homeBtnRefresh").onclick = loadHomeProjects;
+    homeOverlay.querySelectorAll(".w0lt-home-tab").forEach((b) => {
+      b.onclick = () => {
+        homeTab = b.dataset.htab;
+        renderHomeShell();
+        loadHomeProjects();
+      };
+    });
+  }
+
+  async function loadHomeProjects() {
+    const wrap = homeOverlay.querySelector("#w0ltHomeGridWrap");
+    if (!wrap) return;
+
+    if (homeTab === "mine" && !currentUser) {
+      wrap.innerHTML = `
+        <div class="w0lt-home-empty">
+          <div style="font-size:1.5rem;margin-bottom:8px">🔐</div>
+          <div style="font-weight:800;color:var(--text);margin-bottom:6px">Kendi projelerini görmek için giriş yap</div>
+          <div style="margin-bottom:14px">Hesap oluşturup devrelerini buluta kaydedebilir veya "Tüm Yapılan Projeler" sekmesinden paylaşılan devreleri inceleyebilirsin.</div>
+          <button class="btn btn-cyan" id="homeEmptyLogin" type="button">👤 Giriş Yap / Kayıt Ol</button>
+        </div>
+      `;
+      wrap.querySelector("#homeEmptyLogin").onclick = () => openAuthModal("login");
+      return;
+    }
+
+    try {
+      const endpoint = homeTab === "mine" ? "/projects" : "/projects/public";
+      const { projects } = await api(endpoint);
+
+      if (!projects || projects.length === 0) {
+        wrap.innerHTML = `
+          <div class="w0lt-home-empty">
+            <div style="font-size:1.5rem;margin-bottom:8px">⚡</div>
+            <div style="font-weight:800;color:var(--text);margin-bottom:6px">Henüz kayıtlı proje yok</div>
+            <div style="margin-bottom:14px">Yeni bir devre oluşturup üst çubuktaki <b>☁️ Kaydet</b> düğmesiyle buluta kaydedebilirsin.</div>
+            <button class="btn btn-cyan" id="homeEmptyNew" type="button">➕ Yeni Devre Oluştur</button>
+          </div>
+        `;
+        wrap.querySelector("#homeEmptyNew").onclick = startNewProject;
+        return;
+      }
+
+      const grid = document.createElement("div");
+      grid.className = "w0lt-home-grid";
+
+      for (const p of projects) {
+        const card = document.createElement("div");
+        card.className = "w0lt-home-card" + (p.id === activeProjectId ? " active-card" : "");
+        const authorLine = p.author_username
+          ? `👤 @${escapeHtml(p.author_username)}${p.author_role === "teacher" ? " (Öğretmen)" : ""} · `
+          : "";
+        card.innerHTML = `
+          <div style="display:flex;align-items:flex-start;gap:12px">
+            <div class="w0lt-home-card-icon">🔌</div>
+            <div style="min-width:0;flex:1">
+              <div class="w0lt-home-card-title">${escapeHtml(p.title)}</div>
+              <div class="w0lt-home-card-meta">${authorLine}${fmtDate(p.updated_at)}</div>
+            </div>
+          </div>
+          <div class="w0lt-home-card-actions">
+            <button class="btn btn-sm btn-cyan" style="flex:1" data-act="open" type="button">📂 Projeyi Aç</button>
+            ${homeTab === "mine" ? `<button class="btn btn-sm btn-danger" data-act="del" type="button">Sil</button>` : ""}
+          </div>
+        `;
+        card.querySelector("[data-act=open]").onclick = () => openProjectById(p.id);
+        const delBtn = card.querySelector("[data-act=del]");
+        if (delBtn) {
+          delBtn.onclick = async () => {
+            if (!confirm(`"${p.title}" projesini silmek istediğine emin misin?`)) return;
+            try {
+              await api("/projects/" + p.id, { method: "DELETE" });
+              if (activeProjectId === p.id) activeProjectId = null;
+              toast("Proje silindi.");
+              loadHomeProjects();
+            } catch (err) {
+              toast(err.message, "warn");
+            }
+          };
+        }
+        grid.appendChild(card);
+      }
+
+      wrap.innerHTML = "";
+      wrap.appendChild(grid);
+    } catch (err) {
+      wrap.innerHTML = `<div class="w0lt-home-empty" style="color:var(--danger)">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  // ===== AUTH & ACCOUNT MODALS =====
   function openAuthModal(tab = "login") {
     backdrop.classList.add("open");
     modal.innerHTML = `
@@ -261,7 +511,14 @@
         currentUser = res.user;
         updateHeaderUI();
         toast(tab === "login" ? "Hoş geldin, " + currentUser.displayName + "!" : "Hesabın oluşturuldu!");
-        openAccountModal();
+        closeModal();
+        if (homeOverlay.classList.contains("open")) {
+          homeTab = "mine";
+          renderHomeShell();
+          loadHomeProjects();
+        } else {
+          openAccountModal();
+        }
       } catch (err) {
         errBox.textContent = err.message;
         errBox.classList.add("show");
@@ -301,6 +558,10 @@
       activeProjectId = null;
       updateHeaderUI();
       closeModal();
+      if (homeOverlay.classList.contains("open")) {
+        renderHomeShell();
+        loadHomeProjects();
+      }
       toast("Çıkış yapıldı.");
     };
     modal.querySelector("#w0ltBtnSaveNow").onclick = async () => {
@@ -338,15 +599,7 @@
             <button class="btn btn-sm btn-danger" data-act="del" type="button">Sil</button>
           </div>
         `;
-        row.querySelector("[data-act=open]").onclick = async () => {
-          try {
-            const { project } = await api("/projects/" + p.id);
-            loadSnapshot(project.data, project.title, project.id);
-            closeModal();
-          } catch (err) {
-            toast(err.message, "warn");
-          }
-        };
+        row.querySelector("[data-act=open]").onclick = () => openProjectById(p.id);
         row.querySelector("[data-act=del]").onclick = async () => {
           if (!confirm(`"${p.title}" projesini buluttan silmek istediğine emin misin?`)) return;
           try {
@@ -369,6 +622,14 @@
     const headerRight = document.querySelector(".header-right");
     if (!headerRight || document.getElementById("btnCloudAccount")) return;
 
+    const homeBtn = document.createElement("button");
+    homeBtn.id = "btnCloudHome";
+    homeBtn.className = "btn btn-sm";
+    homeBtn.type = "button";
+    homeBtn.textContent = "🏠 Ana Menü";
+    homeBtn.title = "Ana menü ve yapılan projeler";
+    homeBtn.onclick = openHome;
+
     const saveBtn = document.createElement("button");
     saveBtn.id = "btnCloudSave";
     saveBtn.className = "btn btn-sm btn-cyan";
@@ -384,6 +645,7 @@
     accBtn.onclick = () => (currentUser ? openAccountModal() : openAuthModal("login"));
 
     headerRight.insertBefore(saveBtn, headerRight.firstChild);
+    headerRight.insertBefore(homeBtn, headerRight.firstChild);
     headerRight.appendChild(accBtn);
     updateHeaderUI();
   }
@@ -397,6 +659,8 @@
     } catch {
       // Offline or API unreachable
     }
+    homeTab = currentUser ? "mine" : "public";
+    openHome();
   }
 
   if (document.readyState === "loading") {

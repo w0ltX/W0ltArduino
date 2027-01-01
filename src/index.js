@@ -272,6 +272,21 @@ export default {
         return json({ user: safeUser });
       }
 
+      // Projects: List public projects (for Main Menu / Community)
+      if (pathname === "/api/projects/public" && method === "GET") {
+        const { results } = await env.DB.prepare(
+          `SELECT p.id, p.title, p.is_public, p.created_at, p.updated_at,
+                  u.username AS author_username, u.display_name AS author_name, u.role AS author_role
+           FROM projects p
+           JOIN users u ON u.id = p.user_id
+           WHERE p.is_public = 1
+           ORDER BY p.updated_at DESC
+           LIMIT 60`
+        ).all();
+
+        return json({ projects: results || [] });
+      }
+
       // Projects: List own projects
       if (pathname === "/api/projects" && method === "GET") {
         const user = await getAuthUser(request, env);
@@ -305,7 +320,7 @@ export default {
         if (dataStr.length > 2_000_000) {
           return json({ error: "Proje boyutu çok büyük (maks. 2 MB)." }, 413);
         }
-        const isPublic = body.isPublic ? 1 : 0;
+        const isPublic = body.isPublic === false ? 0 : 1;
         const now = Date.now();
 
         if (body.id) {
