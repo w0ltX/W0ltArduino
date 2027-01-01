@@ -410,6 +410,7 @@ export default {
 
         const body = (await readJsonBody(request)) || {};
         const title = String(body.title || "Arduino Dersi").trim().slice(0, 80) || "Arduino Dersi";
+        const classType = body.classType === "permanent" ? "permanent" : "onetime";
         const id = randomHex(12);
         let code = randomClassCode(6);
         for (let i = 0; i < 5; i++) {
@@ -419,13 +420,13 @@ export default {
         }
         const now = Date.now();
         await env.DB.prepare(
-          `INSERT INTO classes (id, code, title, teacher_id, teacher_name, policy_json, broadcast_version, is_active, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, '{}', 0, 1, ?6)`
+          `INSERT INTO classes (id, code, title, teacher_id, teacher_name, policy_json, broadcast_version, is_active, class_type, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, '{}', 0, 1, ?6, ?7)`
         )
-          .bind(id, code, title, user.id, user.displayName || user.username, now)
+          .bind(id, code, title, user.id, user.displayName || user.username, classType, now)
           .run();
 
-        return json({ ok: true, class: { id, code, title, teacherName: user.displayName || user.username, createdAt: now } }, 201);
+        return json({ ok: true, class: { id, code, title, classType, teacherName: user.displayName || user.username, createdAt: now } }, 201);
       }
 
       // Teacher: List my active classes
@@ -434,12 +435,12 @@ export default {
         if (!user) return json({ error: "Oturum açmanız gerekiyor." }, 401);
 
         const { results } = await env.DB.prepare(
-          `SELECT id, code, title, is_active, created_at,
+          `SELECT id, code, title, class_type, is_active, created_at,
                   (SELECT COUNT(*) FROM class_members m WHERE m.class_id = classes.id) AS member_count
            FROM classes
            WHERE teacher_id = ?1 AND is_active = 1
-           ORDER BY created_at DESC
-           LIMIT 20`
+           ORDER BY (class_type = 'permanent') DESC, created_at DESC
+           LIMIT 30`
         )
           .bind(user.id)
           .all();
@@ -526,7 +527,7 @@ export default {
         const targetMemberId = clsMatch[3] || null;
 
         const cls = await env.DB.prepare(
-          "SELECT id, code, title, teacher_id, teacher_name, policy_json, broadcast_snapshot, broadcast_version, is_active, is_locked, task_text, timer_end FROM classes WHERE code = ?1"
+          "SELECT id, code, title, teacher_id, teacher_name, policy_json, broadcast_snapshot, broadcast_version, is_active, is_locked, task_text, timer_end, class_type FROM classes WHERE code = ?1"
         )
           .bind(code)
           .first();
@@ -561,6 +562,7 @@ export default {
                 teacherName: cls.teacher_name,
                 isActive: !!cls.is_active,
                 isLocked: !!cls.is_locked,
+                classType: cls.class_type || "onetime",
                 taskText: cls.task_text || "",
                 timerEnd: cls.timer_end || 0,
               },

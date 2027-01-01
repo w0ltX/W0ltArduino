@@ -285,10 +285,17 @@
                </div>`
             : `<form id="clsCreateForm">
                  <div class="w0lt-cloud-field">
-                   <label>Ders / Oda Adı (Tek seferlik)</label>
+                   <label>Sınıf / Ders Adı</label>
                    <input name="title" required value="Arduino Dersi" placeholder="ör. 10-A Robotik Dersi" />
                  </div>
-                 <button class="btn btn-run" style="width:100%;padding:9px" type="submit">🏫 Oda Aç ve Kod Üret</button>
+                 <div class="w0lt-cloud-field">
+                   <label>Sınıf Türü</label>
+                   <select name="classType">
+                     <option value="onetime">⏱️ Tek Seferlik Bulut Sınıf (Derslik)</option>
+                     <option value="permanent">♾️ Süresiz Bulut Sınıf (Kalıcı Kod)</option>
+                   </select>
+                 </div>
+                 <button class="btn btn-run" style="width:100%;padding:9px" type="submit">🏫 Sınıf Aç ve Kod Üret</button>
                </form>
                <div id="clsMyActiveList" style="margin-top:14px"></div>`
         }
@@ -357,12 +364,13 @@
         try {
           const res = await api("/classes", {
             method: "POST",
-            body: JSON.stringify({ title: fd.get("title") }),
+            body: JSON.stringify({ title: fd.get("title"), classType: fd.get("classType") || "onetime" }),
           });
           activeClass = {
             role: "teacher",
             code: res.class.code,
             title: res.class.title,
+            classType: res.class.classType || "onetime",
             teacherName: res.class.teacherName,
           };
           classLogs = [];
@@ -391,7 +399,7 @@
             row.style.marginBottom = "6px";
             row.innerHTML = `
               <div>
-                <div class="w0lt-cloud-proj-title">${escapeHtml(c.title)} <span class="w0lt-cloud-badge">${escapeHtml(c.code)}</span></div>
+                <div class="w0lt-cloud-proj-title">${escapeHtml(c.title)} <span class="w0lt-cloud-badge">${escapeHtml(c.code)}</span> <span style="font-size:0.7rem;color:var(--accent2);font-weight:700">${c.class_type === "permanent" ? "♾️ Süresiz" : "⏱️ Tek Seferlik"}</span></div>
                 <div class="w0lt-cloud-proj-meta">${c.member_count || 0} öğrenci katıldı</div>
               </div>
               <button class="btn btn-sm btn-cyan" type="button">Yönet</button>
@@ -443,9 +451,10 @@
         })
       : members;
 
+    const isPermanent = (st.class && st.class.classType === "permanent") || activeClass.classType === "permanent";
     modal.className = "w0lt-tp-modal";
     modal.innerHTML = `
-      <div class="w0lt-tp-title">Öğretmen Paneli — Oda: ${escapeHtml(activeClass.code)} (${onlineCount} çevrimiçi / ${members.length})</div>
+      <div class="w0lt-tp-title">Öğretmen Paneli — Oda: ${escapeHtml(activeClass.code)} (${onlineCount} çevrimiçi / ${members.length}) <span class="w0lt-cloud-badge" style="margin-left:6px">${isPermanent ? "♾️ Süresiz Bulut Sınıf" : "⏱️ Tek Seferlik"}</span></div>
 
       <div class="w0lt-tp-row">
         <button class="w0lt-tp-pill" id="tpCopyCode" type="button">Kodu kopyala</button>
