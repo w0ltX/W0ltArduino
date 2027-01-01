@@ -466,17 +466,12 @@ export default {
         }
 
         const user = await getAuthUser(request, env);
-        const displayName = String(
-          body.displayName || (user ? user.displayName || user.username : "")
-        ).trim().slice(0, 60);
         const schoolNo = String(body.schoolNo || "").trim().slice(0, 30);
 
-        if (!displayName) {
-          return json({ error: "Katılmak için adınızı (veya hesapla giriş) girin." }, 400);
-        }
         if (!schoolNo) {
           return json({ error: "Katılmak için okul numaranızı girin." }, 400);
         }
+        const displayName = schoolNo;
 
         const now = Date.now();
         // If logged-in user already joined this class, reuse their membership

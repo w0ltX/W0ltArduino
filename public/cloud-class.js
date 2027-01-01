@@ -261,14 +261,6 @@
             <label>Oda / Sınıf Kodu (6 haneli)</label>
             <input name="code" required maxlength="10" style="text-transform:uppercase;font-weight:800;letter-spacing:2px;font-size:1.05rem" placeholder="9TAO9Z" />
           </div>
-          ${
-            me
-              ? `<div style="font-size:0.78rem;color:var(--accent2);margin-bottom:10px;font-weight:700">✓ Hesabınla katılıyorsun: ${escapeHtml(me.displayName)} (@${escapeHtml(me.username)})</div>`
-              : `<div class="w0lt-cloud-field">
-                   <label>Ad Soyad (Hesapsız giriş)</label>
-                   <input name="displayName" required placeholder="ör. Ahmet Yılmaz" />
-                 </div>`
-          }
           <div class="w0lt-cloud-field">
             <label>Okul Numarası (Zorunlu)</label>
             <input name="schoolNo" required placeholder="ör. 412" />
@@ -544,10 +536,10 @@
       toast("Devren yayınlandı" + (dk ? ` (${dk} dk)` : "") + "!");
     };
     modal.querySelector("#tpCsv").onclick = () => {
-      const rows = [["Ad Soyad", "Okul No", "Durum", "Teslim"]];
+      const rows = [["Okul No", "Durum", "Teslim"]];
       for (const m of members) {
         const on = now - (m.last_seen || 0) < 15000 ? "Çevrimiçi" : "Çevrimdışı";
-        rows.push([m.display_name || "", m.school_no || "", on, m.has_snapshot ? "Var" : "Yok"]);
+        rows.push([m.school_no || m.display_name || "", on, m.has_snapshot ? "Var" : "Yok"]);
       }
       const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
       const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
@@ -623,11 +615,12 @@
           const online = now - (m.last_seen || 0) < 15000;
           const row = document.createElement("div");
           row.className = "w0lt-cloud-proj";
+          const label = m.school_no || m.display_name || "-";
           row.innerHTML = `
             <div style="min-width:0">
               <div class="w0lt-cloud-proj-title">
                 <span style="color:${online ? "var(--ok)" : "var(--text-muted)"}">●</span>
-                ${escapeHtml(m.display_name)} ${m.school_no ? `<span style="color:var(--text-muted);font-weight:600">(#${escapeHtml(m.school_no)})</span>` : ""}
+                Okul No: ${escapeHtml(label)}
               </div>
               <div class="w0lt-cloud-proj-meta">${m.has_snapshot ? "Devresi hazır" : "Henüz devre yok"}</div>
             </div>
@@ -642,8 +635,8 @@
               if (!res.member || !res.member.snapshot) {
                 return toast("Bu öğrencinin henüz senkronize edilmiş devresi yok.", "warn");
               }
-              applyRemoteSnapshot(res.member.snapshot, m.display_name + " adlı öğrencinin devresi açıldı!");
-              addLog(m.display_name + " devresi açıldı");
+              applyRemoteSnapshot(res.member.snapshot, label + " numaralı öğrencinin devresi açıldı!");
+              addLog("Okul No " + label + " devresi açıldı");
               closeModal();
             } catch (err) {
               toast(err.message, "warn");
@@ -657,8 +650,8 @@
                 method: "POST",
                 body: JSON.stringify({ memberId: m.id, snapshot: snap }),
               });
-              addLog(m.display_name + " için proje atandı");
-              toast("Açık projen " + m.display_name + " adlı öğrenciye atandı!");
+              addLog("Okul No " + label + " için proje atandı");
+              toast("Açık projen " + label + " numaralı öğrenciye atandı!");
             } catch (err) {
               toast(err.message, "warn");
             }
