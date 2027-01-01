@@ -270,8 +270,8 @@
                  </div>`
           }
           <div class="w0lt-cloud-field">
-            <label>Okul Numarası (İsteğe bağlı)</label>
-            <input name="schoolNo" placeholder="ör. 412" />
+            <label>Okul Numarası (Zorunlu)</label>
+            <input name="schoolNo" required placeholder="ör. 412" />
           </div>
           <button class="btn btn-cyan" style="width:100%;padding:9px" type="submit">🚪 Sınıfa Katıl</button>
         </form>

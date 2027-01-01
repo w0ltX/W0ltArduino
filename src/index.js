@@ -474,6 +474,9 @@ export default {
         if (!displayName) {
           return json({ error: "Katılmak için adınızı (veya hesapla giriş) girin." }, 400);
         }
+        if (!schoolNo) {
+          return json({ error: "Katılmak için okul numaranızı girin." }, 400);
+        }
 
         const now = Date.now();
         // If logged-in user already joined this class, reuse their membership
