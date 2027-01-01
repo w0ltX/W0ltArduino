@@ -1,6 +1,6 @@
 window.W0LT_CONFIG = {
-  API_BASE: "http://localhost/W0ltArduino/php",
-  LAN_HINT: "http://192.168.1.X/W0ltArduino/php",
+  API_BASE: "/api",
+  CLOUDFLARE_ENABLED: true,
   TIMEOUT_MS: 8000,
   RETRY_INTERVAL_MS: 15000,
   DEFAULT_THEME: "light",
