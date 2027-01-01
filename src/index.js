@@ -456,13 +456,16 @@ export default {
         if (!code) return json({ error: "Sınıf kodu gerekli." }, 400);
 
         const cls = await env.DB.prepare(
-          "SELECT id, code, title, teacher_id, teacher_name, policy_json, is_active FROM classes WHERE code = ?1"
+          "SELECT id, code, title, teacher_id, teacher_name, policy_json, is_active, is_locked FROM classes WHERE code = ?1"
         )
           .bind(code)
           .first();
 
         if (!cls || !cls.is_active) {
           return json({ error: "Bu sınıf kodu bulunamadı veya sınıf kapatılmış." }, 404);
+        }
+        if (cls.is_locked) {
+          return json({ error: "Bu oda öğretmen tarafından kilitlendi, yeni giriş kabul edilmiyor." }, 403);
         }
 
         const user = await getAuthUser(request, env);
@@ -496,13 +499,15 @@ export default {
           }
         }
 
+        const clsPolicy = JSON.parse(cls.policy_json || "{}");
+        const initialAllowed = clsPolicy.newJoinAllowed === false ? 0 : 1;
         const memberId = randomHex(12);
         const memberToken = randomHex(24);
         await env.DB.prepare(
-          `INSERT INTO class_members (id, class_id, user_id, display_name, school_no, member_token, assigned_version, last_seen, joined_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)`
+          `INSERT INTO class_members (id, class_id, user_id, display_name, school_no, member_token, assigned_version, is_allowed, hand_raised, last_seen, joined_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, 0, ?8, ?8)`
         )
-          .bind(memberId, cls.id, user ? user.id : null, displayName, schoolNo, memberToken, now)
+          .bind(memberId, cls.id, user ? user.id : null, displayName, schoolNo, memberToken, initialAllowed, now)
           .run();
 
         return json({
@@ -521,7 +526,7 @@ export default {
         const targetMemberId = clsMatch[3] || null;
 
         const cls = await env.DB.prepare(
-          "SELECT id, code, title, teacher_id, teacher_name, policy_json, broadcast_snapshot, broadcast_version, is_active FROM classes WHERE code = ?1"
+          "SELECT id, code, title, teacher_id, teacher_name, policy_json, broadcast_snapshot, broadcast_version, is_active, is_locked, task_text, timer_end FROM classes WHERE code = ?1"
         )
           .bind(code)
           .first();
@@ -539,17 +544,26 @@ export default {
             const { results } = await env.DB.prepare(
               `SELECT id, user_id, display_name, school_no, last_seen, joined_at,
                       (live_snapshot IS NOT NULL) AS has_snapshot,
-                      assigned_version
+                      assigned_version, hand_raised, is_allowed, grade
                FROM class_members
                WHERE class_id = ?1
-               ORDER BY last_seen DESC`
+               ORDER BY hand_raised DESC, last_seen DESC`
             )
               .bind(cls.id)
               .all();
 
             return json({
               role: "teacher",
-              class: { id: cls.id, code: cls.code, title: cls.title, teacherName: cls.teacher_name, isActive: !!cls.is_active },
+              class: {
+                id: cls.id,
+                code: cls.code,
+                title: cls.title,
+                teacherName: cls.teacher_name,
+                isActive: !!cls.is_active,
+                isLocked: !!cls.is_locked,
+                taskText: cls.task_text || "",
+                timerEnd: cls.timer_end || 0,
+              },
               policy,
               broadcastVersion: cls.broadcast_version,
               members: results || [],
@@ -558,7 +572,7 @@ export default {
 
           if (!memberToken) return json({ error: "Sınıf üyeliği doğrulanamadı." }, 401);
           const member = await env.DB.prepare(
-            "SELECT id, display_name, school_no, assigned_snapshot, assigned_version FROM class_members WHERE class_id = ?1 AND member_token = ?2"
+            "SELECT id, display_name, school_no, assigned_snapshot, assigned_version, hand_raised, is_allowed, grade FROM class_members WHERE class_id = ?1 AND member_token = ?2"
           )
             .bind(cls.id, memberToken)
             .first();
@@ -573,8 +587,20 @@ export default {
 
           return json({
             role: "student",
-            class: { id: cls.id, code: cls.code, title: cls.title, teacherName: cls.teacher_name, isActive: !!cls.is_active },
+            class: {
+              id: cls.id,
+              code: cls.code,
+              title: cls.title,
+              teacherName: cls.teacher_name,
+              isActive: !!cls.is_active,
+              isLocked: !!cls.is_locked,
+              taskText: cls.task_text || "",
+              timerEnd: cls.timer_end || 0,
+            },
             policy,
+            handRaised: !!member.hand_raised,
+            isAllowed: !!member.is_allowed,
+            grade: member.grade,
             assignedVersion: member.assigned_version,
             assignedSnapshot: member.assigned_version > clientAssignedVer && member.assigned_snapshot ? JSON.parse(member.assigned_snapshot) : null,
             broadcastVersion: cls.broadcast_version,
@@ -586,18 +612,28 @@ export default {
           if (!cls.is_active) return json({ error: "Sınıf kapatılmış." }, 410);
           if (!memberToken) return json({ error: "Üyelik anahtarı eksik." }, 401);
           const body = await readJsonBody(request);
-          if (!body || !body.snapshot) return json({ error: "Anlık veri eksik." }, 400);
+          if (!body) return json({ error: "Geçersiz istek." }, 400);
 
-          const snapStr = typeof body.snapshot === "string" ? body.snapshot : JSON.stringify(body.snapshot);
-          if (snapStr.length > 2_000_000) return json({ error: "Proje boyutu çok büyük." }, 413);
+          if (typeof body.handRaised === "boolean") {
+            await env.DB.prepare(
+              "UPDATE class_members SET hand_raised = ?1, last_seen = ?2 WHERE class_id = ?3 AND member_token = ?4"
+            )
+              .bind(body.handRaised ? 1 : 0, Date.now(), cls.id, memberToken)
+              .run();
+          }
 
-          const res = await env.DB.prepare(
-            "UPDATE class_members SET live_snapshot = ?1, last_seen = ?2 WHERE class_id = ?3 AND member_token = ?4"
-          )
-            .bind(snapStr, Date.now(), cls.id, memberToken)
-            .run();
+          if (body.snapshot) {
+            const snapStr = typeof body.snapshot === "string" ? body.snapshot : JSON.stringify(body.snapshot);
+            if (snapStr.length > 2_000_000) return json({ error: "Proje boyutu çok büyük." }, 413);
 
-          if (!res.meta || res.meta.changes === 0) return json({ error: "Üye bulunamadı." }, 404);
+            const res = await env.DB.prepare(
+              "UPDATE class_members SET live_snapshot = ?1, last_seen = ?2 WHERE class_id = ?3 AND member_token = ?4"
+            )
+              .bind(snapStr, Date.now(), cls.id, memberToken)
+              .run();
+
+            if (!res.meta || res.meta.changes === 0) return json({ error: "Üye bulunamadı." }, 404);
+          }
           return json({ ok: true });
         }
 
@@ -605,6 +641,45 @@ export default {
           if (!isTeacher) return json({ error: "Yalnızca sınıf öğretmeni bu işlemi yapabilir." }, 403);
           const body = await readJsonBody(request);
           if (!body) return json({ error: "Geçersiz istek." }, 400);
+
+          if (typeof body.isLocked === "boolean") {
+            await env.DB.prepare("UPDATE classes SET is_locked = ?1 WHERE id = ?2")
+              .bind(body.isLocked ? 1 : 0, cls.id)
+              .run();
+          }
+          if (typeof body.taskText === "string" || typeof body.timerEnd === "number") {
+            await env.DB.prepare("UPDATE classes SET task_text = ?1, timer_end = ?2 WHERE id = ?3")
+              .bind(
+                typeof body.taskText === "string" ? body.taskText.slice(0, 300) : (cls.task_text || ""),
+                typeof body.timerEnd === "number" ? body.timerEnd : (cls.timer_end || 0),
+                cls.id
+              )
+              .run();
+          }
+          if (typeof body.setAllAllowed === "boolean") {
+            await env.DB.prepare("UPDATE class_members SET is_allowed = ?1 WHERE class_id = ?2")
+              .bind(body.setAllAllowed ? 1 : 0, cls.id)
+              .run();
+          }
+          if (body.memberUpdate && body.memberUpdate.memberId) {
+            const mu = body.memberUpdate;
+            if (typeof mu.isAllowed === "boolean") {
+              await env.DB.prepare("UPDATE class_members SET is_allowed = ?1 WHERE class_id = ?2 AND id = ?3")
+                .bind(mu.isAllowed ? 1 : 0, cls.id, String(mu.memberId))
+                .run();
+            }
+            if (typeof mu.handRaised === "boolean") {
+              await env.DB.prepare("UPDATE class_members SET hand_raised = ?1 WHERE class_id = ?2 AND id = ?3")
+                .bind(mu.handRaised ? 1 : 0, cls.id, String(mu.memberId))
+                .run();
+            }
+            if (mu.grade !== undefined) {
+              const g = mu.grade === null || mu.grade === "" ? null : Math.max(0, Math.min(100, Number(mu.grade)));
+              await env.DB.prepare("UPDATE class_members SET grade = ?1 WHERE class_id = ?2 AND id = ?3")
+                .bind(Number.isNaN(g) ? null : g, cls.id, String(mu.memberId))
+                .run();
+            }
+          }
 
           if (body.policy && typeof body.policy === "object") {
             await env.DB.prepare("UPDATE classes SET policy_json = ?1 WHERE id = ?2")

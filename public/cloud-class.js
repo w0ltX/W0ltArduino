@@ -185,7 +185,15 @@
             leaveClass();
             return;
           }
-          if (st.policy) applyRemotePolicy(st.policy);
+          if (st.policy) {
+            const eff = Object.assign({}, st.policy);
+            if (st.isAllowed === false) {
+              eff.lockCircuit = true;
+              eff.lockCode = true;
+              eff.lockClear = true;
+            }
+            applyRemotePolicy(eff);
+          }
           if (st.assignedSnapshot && st.assignedVersion > assignedVer) {
             assignedVer = st.assignedVersion;
             applyRemoteSnapshot(st.assignedSnapshot, "📢 Öğretmen senin için yeni proje ayarladı!");
@@ -416,9 +424,14 @@
 
     const policy = st.policy || {};
     const members = st.members || [];
+    roomOpen = !(st.class && st.class.isLocked);
+    newJoinAllowed = policy.newJoinAllowed !== false;
     const now = Date.now();
     const onlineCount = members.filter((m) => now - (m.last_seen || 0) < 15000).length;
     const submittedCount = members.filter((m) => m.has_snapshot).length;
+    const handCount = members.filter((m) => m.hand_raised).length;
+    const graded = members.filter((m) => m.grade !== null && m.grade !== undefined);
+    const avgGrade = graded.length ? (graded.reduce((a, b) => a + Number(b.grade), 0) / graded.length).toFixed(1) : "-";
 
     const filtered = searchQuery
       ? members.filter((m) => {
@@ -460,7 +473,7 @@
         <button class="w0lt-tp-pill ${teacherTab === "students" ? "active" : ""}" data-tptab="students" type="button">👥 Öğrenciler</button>
         <button class="w0lt-tp-pill ${teacherTab === "task" ? "active" : ""}" data-tptab="task" type="button">🎯 Görev &amp; Süre</button>
         <button class="w0lt-tp-pill ${teacherTab === "log" ? "active" : ""}" data-tptab="log" type="button">📜 Günlük</button>
-        <span class="w0lt-tp-stats">✋ 0 · teslim ${submittedCount}/${members.length} · ortalama -</span>
+        <span class="w0lt-tp-stats">✋ ${handCount} · teslim ${submittedCount}/${members.length} · ortalama ${avgGrade}</span>
       </div>
 
       <div id="tpContent" style="margin:12px 0 14px"></div>
@@ -479,9 +492,15 @@
       navigator.clipboard?.writeText(activeClass.code);
       toast("Oda kodu kopyalandı: " + activeClass.code);
     };
-    modal.querySelector("#tpToggleRoom").onclick = () => {
-      roomOpen = !roomOpen;
+    modal.querySelector("#tpToggleRoom").onclick = async () => {
+      const nextLocked = roomOpen;
+      await api("/classes/" + activeClass.code + "/assign", {
+        method: "POST",
+        body: JSON.stringify({ isLocked: nextLocked }),
+      });
+      roomOpen = !nextLocked;
       addLog(roomOpen ? "Oda açıldı" : "Oda kilitlendi");
+      toast(roomOpen ? "Oda yeni girişlere açıldı." : "Oda kilitlendi.");
       renderTeacherPanel(false);
     };
     modal.querySelector("#tpPullAll").onclick = () => {
@@ -497,21 +516,29 @@
     modal.querySelector("#tpRevokeAll").onclick = async () => {
       await api("/classes/" + activeClass.code + "/assign", {
         method: "POST",
-        body: JSON.stringify({ policy: { ...policy, lockCircuit: true, lockCode: true, lockClear: true } }),
+        body: JSON.stringify({ setAllAllowed: false, policy: { ...policy, lockCircuit: true, lockCode: true, lockClear: true } }),
       });
       addLog("Herkesin düzenleme izni alındı");
       toast("Herkesin izni alındı (devre & kod kilitli).");
+      renderTeacherPanel(false);
     };
     modal.querySelector("#tpAllowAll").onclick = async () => {
       await api("/classes/" + activeClass.code + "/assign", {
         method: "POST",
-        body: JSON.stringify({ policy: { ...policy, lockCircuit: false, lockCode: false, lockClear: false } }),
+        body: JSON.stringify({ setAllAllowed: true, policy: { ...policy, lockCircuit: false, lockCode: false, lockClear: false } }),
       });
       addLog("Herkese düzenleme izni verildi");
       toast("Herkese izin verildi.");
+      renderTeacherPanel(false);
     };
-    modal.querySelector("#tpNewJoin").onclick = () => {
-      newJoinAllowed = !newJoinAllowed;
+    modal.querySelector("#tpNewJoin").onclick = async () => {
+      const nextVal = !newJoinAllowed;
+      await api("/classes/" + activeClass.code + "/assign", {
+        method: "POST",
+        body: JSON.stringify({ policy: { ...policy, newJoinAllowed: nextVal } }),
+      });
+      newJoinAllowed = nextVal;
+      addLog("Yeni gelen ayarı: " + (nextVal ? "izinli" : "kilitli"));
       renderTeacherPanel(false);
     };
     modal.querySelector("#tpPushAll").onclick = async () => {
@@ -536,10 +563,16 @@
       toast("Devren yayınlandı" + (dk ? ` (${dk} dk)` : "") + "!");
     };
     modal.querySelector("#tpCsv").onclick = () => {
-      const rows = [["Okul No", "Durum", "Teslim"]];
+      const rows = [["Okul No", "Durum", "İzin", "Teslim", "Not"]];
       for (const m of members) {
         const on = now - (m.last_seen || 0) < 15000 ? "Çevrimiçi" : "Çevrimdışı";
-        rows.push([m.school_no || m.display_name || "", on, m.has_snapshot ? "Var" : "Yok"]);
+        rows.push([
+          m.school_no || m.display_name || "",
+          on,
+          m.is_allowed ? "İzinli" : "Kilitli",
+          m.has_snapshot ? "Var" : "Yok",
+          m.grade !== null && m.grade !== undefined ? String(m.grade) : "",
+        ]);
       }
       const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
       const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
@@ -621,14 +654,46 @@
               <div class="w0lt-cloud-proj-title">
                 <span style="color:${online ? "var(--ok)" : "var(--text-muted)"}">●</span>
                 Okul No: ${escapeHtml(label)}
+                ${m.hand_raised ? `<span style="margin-left:6px;color:var(--warn)">✋ El kaldırdı</span>` : ""}
               </div>
-              <div class="w0lt-cloud-proj-meta">${m.has_snapshot ? "Devresi hazır" : "Henüz devre yok"}</div>
+              <div class="w0lt-cloud-proj-meta">${m.has_snapshot ? "Devresi hazır" : "Henüz devre yok"} · ${m.is_allowed ? "İzinli" : "🔒 Kilitli"}</div>
             </div>
-            <div style="display:flex;gap:6px;flex-shrink:0">
-              <button class="w0lt-tp-pill" data-act="view" type="button">👁️ Devresini aç</button>
+            <div style="display:flex;gap:5px;flex-shrink:0;align-items:center;flex-wrap:wrap">
+              <input class="w0lt-tp-input" data-act="grade" type="number" min="0" max="100" style="width:64px;padding:4px 6px" placeholder="Not" value="${m.grade !== null && m.grade !== undefined ? m.grade : ""}" />
+              ${m.hand_raised ? `<button class="w0lt-tp-pill" data-act="clearhand" type="button">✋ İndir</button>` : ""}
+              <button class="w0lt-tp-pill" data-act="perm" type="button">${m.is_allowed ? "🔒 İznini al" : "🔓 İzin ver"}</button>
+              <button class="w0lt-tp-pill" data-act="view" type="button">👁️ Aç</button>
               <button class="w0lt-tp-pill active" data-act="assign" type="button">📤 Proje ata</button>
             </div>
           `;
+          row.querySelector("[data-act=grade]").onchange = async (e) => {
+            const val = e.target.value;
+            await api("/classes/" + activeClass.code + "/assign", {
+              method: "POST",
+              body: JSON.stringify({ memberUpdate: { memberId: m.id, grade: val === "" ? null : Number(val) } }),
+            });
+            addLog("Okul No " + label + " notu: " + (val || "-"));
+            toast("Not kaydedildi.");
+            renderTeacherPanel(true);
+          };
+          const chBtn = row.querySelector("[data-act=clearhand]");
+          if (chBtn) {
+            chBtn.onclick = async () => {
+              await api("/classes/" + activeClass.code + "/assign", {
+                method: "POST",
+                body: JSON.stringify({ memberUpdate: { memberId: m.id, handRaised: false } }),
+              });
+              renderTeacherPanel(false);
+            };
+          }
+          row.querySelector("[data-act=perm]").onclick = async () => {
+            await api("/classes/" + activeClass.code + "/assign", {
+              method: "POST",
+              body: JSON.stringify({ memberUpdate: { memberId: m.id, isAllowed: !m.is_allowed } }),
+            });
+            addLog("Okul No " + label + (!m.is_allowed ? " izin verildi" : " izni alındı"));
+            renderTeacherPanel(false);
+          };
           row.querySelector("[data-act=view]").onclick = async () => {
             try {
               const res = await api(`/classes/${activeClass.code}/member/${m.id}`);
@@ -709,12 +774,24 @@
           ● Canlı senkronizasyon aktif (Öğretmenin gönderdiği projeler otomatik açılır)
         </div>
       </div>
-      <div style="display:flex;gap:8px">
-        <button class="btn btn-cyan" style="flex:1" id="clsSyncNow" type="button">📤 Devremi Şimdi Gönder</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-cyan" style="flex:1" id="clsSyncNow" type="button">📤 Devremi Gönder</button>
+        <button class="btn btn-warn" id="clsRaiseHand" type="button">✋ El Kaldır</button>
         <button class="btn btn-danger" id="clsLeave" type="button">🚪 Ayrıl</button>
       </div>
     `;
     modal.querySelector("#clsClose").onclick = closeModal;
+    modal.querySelector("#clsRaiseHand").onclick = async () => {
+      try {
+        await api("/classes/" + activeClass.code + "/sync", {
+          method: "POST",
+          body: JSON.stringify({ handRaised: true }),
+        });
+        toast("✋ Öğretmene el kaldırdın!");
+      } catch (err) {
+        toast(err.message, "warn");
+      }
+    };
     modal.querySelector("#clsLeave").onclick = () => {
       toast("Sınıftan ayrıldın.");
       leaveClass();
