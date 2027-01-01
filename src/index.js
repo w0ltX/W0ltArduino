@@ -30,6 +30,15 @@ function randomHex(byteLen = 32) {
   return bytesToHex(buf);
 }
 
+function randomClassCode(len = 6) {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const buf = new Uint8Array(len);
+  crypto.getRandomValues(buf);
+  let out = "";
+  for (let i = 0; i < len; i++) out += chars[buf[i] % chars.length];
+  return out;
+}
+
 async function hashPassword(password, saltHex) {
   const enc = new TextEncoder();
   const keyMaterial = await crypto.subtle.importKey(
@@ -390,6 +399,266 @@ export default {
             return json({ error: "Proje bulunamadı veya yetkiniz yok." }, 404);
           }
           return json({ ok: true });
+        }
+      }
+
+      // ===== CLOUD CLASSROOM (SINIF MODU) =====
+      // Teacher: Create a one-time class
+      if (pathname === "/api/classes" && method === "POST") {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: "Sınıf açmak için önce giriş yapmalısınız." }, 401);
+
+        const body = (await readJsonBody(request)) || {};
+        const title = String(body.title || "Arduino Dersi").trim().slice(0, 80) || "Arduino Dersi";
+        const id = randomHex(12);
+        let code = randomClassCode(6);
+        for (let i = 0; i < 5; i++) {
+          const dup = await env.DB.prepare("SELECT id FROM classes WHERE code = ?1").bind(code).first();
+          if (!dup) break;
+          code = randomClassCode(6);
+        }
+        const now = Date.now();
+        await env.DB.prepare(
+          `INSERT INTO classes (id, code, title, teacher_id, teacher_name, policy_json, broadcast_version, is_active, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, '{}', 0, 1, ?6)`
+        )
+          .bind(id, code, title, user.id, user.displayName || user.username, now)
+          .run();
+
+        return json({ ok: true, class: { id, code, title, teacherName: user.displayName || user.username, createdAt: now } }, 201);
+      }
+
+      // Teacher: List my active classes
+      if (pathname === "/api/classes/mine" && method === "GET") {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: "Oturum açmanız gerekiyor." }, 401);
+
+        const { results } = await env.DB.prepare(
+          `SELECT id, code, title, is_active, created_at,
+                  (SELECT COUNT(*) FROM class_members m WHERE m.class_id = classes.id) AS member_count
+           FROM classes
+           WHERE teacher_id = ?1 AND is_active = 1
+           ORDER BY created_at DESC
+           LIMIT 20`
+        )
+          .bind(user.id)
+          .all();
+
+        return json({ classes: results || [] });
+      }
+
+      // Student: Join a class by code (works both with account and without account)
+      if (pathname === "/api/classes/join" && method === "POST") {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: "Geçersiz istek." }, 400);
+
+        const code = String(body.code || "").trim().toUpperCase();
+        if (!code) return json({ error: "Sınıf kodu gerekli." }, 400);
+
+        const cls = await env.DB.prepare(
+          "SELECT id, code, title, teacher_id, teacher_name, policy_json, is_active FROM classes WHERE code = ?1"
+        )
+          .bind(code)
+          .first();
+
+        if (!cls || !cls.is_active) {
+          return json({ error: "Bu sınıf kodu bulunamadı veya sınıf kapatılmış." }, 404);
+        }
+
+        const user = await getAuthUser(request, env);
+        const displayName = String(
+          body.displayName || (user ? user.displayName || user.username : "")
+        ).trim().slice(0, 60);
+        const schoolNo = String(body.schoolNo || "").trim().slice(0, 30);
+
+        if (!displayName) {
+          return json({ error: "Katılmak için adınızı (veya hesapla giriş) girin." }, 400);
+        }
+
+        const now = Date.now();
+        // If logged-in user already joined this class, reuse their membership
+        if (user) {
+          const existing = await env.DB.prepare(
+            "SELECT id, member_token FROM class_members WHERE class_id = ?1 AND user_id = ?2"
+          )
+            .bind(cls.id, user.id)
+            .first();
+          if (existing) {
+            await env.DB.prepare(
+              "UPDATE class_members SET display_name = ?1, school_no = ?2, last_seen = ?3 WHERE id = ?4"
+            )
+              .bind(displayName, schoolNo, now, existing.id)
+              .run();
+            return json({
+              ok: true,
+              class: { id: cls.id, code: cls.code, title: cls.title, teacherName: cls.teacher_name },
+              memberId: existing.id,
+              memberToken: existing.member_token,
+            });
+          }
+        }
+
+        const memberId = randomHex(12);
+        const memberToken = randomHex(24);
+        await env.DB.prepare(
+          `INSERT INTO class_members (id, class_id, user_id, display_name, school_no, member_token, assigned_version, last_seen, joined_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)`
+        )
+          .bind(memberId, cls.id, user ? user.id : null, displayName, schoolNo, memberToken, now)
+          .run();
+
+        return json({
+          ok: true,
+          class: { id: cls.id, code: cls.code, title: cls.title, teacherName: cls.teacher_name },
+          memberId,
+          memberToken,
+        }, 201);
+      }
+
+      // Classroom dynamic routes: /api/classes/:code/...
+      const clsMatch = pathname.match(/^\/api\/classes\/([A-Z0-9]{4,12})\/(state|sync|assign|close|member\/([a-z0-9]+))$/i);
+      if (clsMatch) {
+        const code = clsMatch[1].toUpperCase();
+        const action = clsMatch[2].toLowerCase();
+        const targetMemberId = clsMatch[3] || null;
+
+        const cls = await env.DB.prepare(
+          "SELECT id, code, title, teacher_id, teacher_name, policy_json, broadcast_snapshot, broadcast_version, is_active FROM classes WHERE code = ?1"
+        )
+          .bind(code)
+          .first();
+
+        if (!cls) return json({ error: "Sınıf bulunamadı." }, 404);
+
+        const user = await getAuthUser(request, env);
+        const isTeacher = !!(user && user.id === cls.teacher_id);
+        const memberToken = request.headers.get("X-Member-Token") || url.searchParams.get("memberToken") || "";
+
+        if (action === "state" && method === "GET") {
+          const policy = JSON.parse(cls.policy_json || "{}");
+
+          if (isTeacher) {
+            const { results } = await env.DB.prepare(
+              `SELECT id, user_id, display_name, school_no, last_seen, joined_at,
+                      (live_snapshot IS NOT NULL) AS has_snapshot,
+                      assigned_version
+               FROM class_members
+               WHERE class_id = ?1
+               ORDER BY last_seen DESC`
+            )
+              .bind(cls.id)
+              .all();
+
+            return json({
+              role: "teacher",
+              class: { id: cls.id, code: cls.code, title: cls.title, teacherName: cls.teacher_name, isActive: !!cls.is_active },
+              policy,
+              broadcastVersion: cls.broadcast_version,
+              members: results || [],
+            });
+          }
+
+          if (!memberToken) return json({ error: "Sınıf üyeliği doğrulanamadı." }, 401);
+          const member = await env.DB.prepare(
+            "SELECT id, display_name, school_no, assigned_snapshot, assigned_version FROM class_members WHERE class_id = ?1 AND member_token = ?2"
+          )
+            .bind(cls.id, memberToken)
+            .first();
+          if (!member) return json({ error: "Sınıf üyeliği bulunamadı." }, 401);
+
+          await env.DB.prepare("UPDATE class_members SET last_seen = ?1 WHERE id = ?2")
+            .bind(Date.now(), member.id)
+            .run();
+
+          const clientAssignedVer = Number(url.searchParams.get("assignedVer") || 0);
+          const clientBroadcastVer = Number(url.searchParams.get("broadcastVer") || 0);
+
+          return json({
+            role: "student",
+            class: { id: cls.id, code: cls.code, title: cls.title, teacherName: cls.teacher_name, isActive: !!cls.is_active },
+            policy,
+            assignedVersion: member.assigned_version,
+            assignedSnapshot: member.assigned_version > clientAssignedVer && member.assigned_snapshot ? JSON.parse(member.assigned_snapshot) : null,
+            broadcastVersion: cls.broadcast_version,
+            broadcastSnapshot: cls.broadcast_version > clientBroadcastVer && cls.broadcast_snapshot ? JSON.parse(cls.broadcast_snapshot) : null,
+          });
+        }
+
+        if (action === "sync" && method === "POST") {
+          if (!cls.is_active) return json({ error: "Sınıf kapatılmış." }, 410);
+          if (!memberToken) return json({ error: "Üyelik anahtarı eksik." }, 401);
+          const body = await readJsonBody(request);
+          if (!body || !body.snapshot) return json({ error: "Anlık veri eksik." }, 400);
+
+          const snapStr = typeof body.snapshot === "string" ? body.snapshot : JSON.stringify(body.snapshot);
+          if (snapStr.length > 2_000_000) return json({ error: "Proje boyutu çok büyük." }, 413);
+
+          const res = await env.DB.prepare(
+            "UPDATE class_members SET live_snapshot = ?1, last_seen = ?2 WHERE class_id = ?3 AND member_token = ?4"
+          )
+            .bind(snapStr, Date.now(), cls.id, memberToken)
+            .run();
+
+          if (!res.meta || res.meta.changes === 0) return json({ error: "Üye bulunamadı." }, 404);
+          return json({ ok: true });
+        }
+
+        if (action === "assign" && method === "POST") {
+          if (!isTeacher) return json({ error: "Yalnızca sınıf öğretmeni bu işlemi yapabilir." }, 403);
+          const body = await readJsonBody(request);
+          if (!body) return json({ error: "Geçersiz istek." }, 400);
+
+          if (body.policy && typeof body.policy === "object") {
+            await env.DB.prepare("UPDATE classes SET policy_json = ?1 WHERE id = ?2")
+              .bind(JSON.stringify(body.policy), cls.id)
+              .run();
+          }
+
+          if (body.snapshot) {
+            const snapStr = typeof body.snapshot === "string" ? body.snapshot : JSON.stringify(body.snapshot);
+            if (snapStr.length > 2_000_000) return json({ error: "Proje boyutu çok büyük." }, 413);
+
+            if (body.memberId && body.memberId !== "all") {
+              await env.DB.prepare(
+                "UPDATE class_members SET assigned_snapshot = ?1, assigned_version = assigned_version + 1 WHERE class_id = ?2 AND id = ?3"
+              )
+                .bind(snapStr, cls.id, String(body.memberId))
+                .run();
+            } else {
+              await env.DB.prepare(
+                "UPDATE classes SET broadcast_snapshot = ?1, broadcast_version = broadcast_version + 1 WHERE id = ?2"
+              )
+                .bind(snapStr, cls.id)
+                .run();
+            }
+          }
+
+          return json({ ok: true });
+        }
+
+        if (action === "close" && method === "POST") {
+          if (!isTeacher) return json({ error: "Yalnızca sınıf öğretmeni sınıfı kapatabilir." }, 403);
+          await env.DB.prepare("UPDATE classes SET is_active = 0 WHERE id = ?1").bind(cls.id).run();
+          return json({ ok: true });
+        }
+
+        if (targetMemberId && method === "GET") {
+          if (!isTeacher) return json({ error: "Yalnızca sınıf öğretmeni öğrenci projesini görebilir." }, 403);
+          const member = await env.DB.prepare(
+            "SELECT id, display_name, school_no, live_snapshot, last_seen FROM class_members WHERE class_id = ?1 AND id = ?2"
+          )
+            .bind(cls.id, targetMemberId)
+            .first();
+          if (!member) return json({ error: "Öğrenci bulunamadı." }, 404);
+          return json({
+            member: {
+              id: member.id,
+              displayName: member.display_name,
+              schoolNo: member.school_no,
+              lastSeen: member.last_seen,
+              snapshot: member.live_snapshot ? JSON.parse(member.live_snapshot) : null,
+            },
+          });
         }
       }
 
