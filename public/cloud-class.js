@@ -14,6 +14,9 @@
   let roomOpen = true;
   let newJoinAllowed = true;
   let classLogs = [];
+  let liveEditMember = null; // { id, label }
+  let liveEditLastHash = "";
+  let liveEditTimer = null;
 
   const style = document.createElement("style");
   style.textContent = `
@@ -45,6 +48,20 @@
     }
     .w0lt-tp-fullbtn:hover { border-color: var(--accent2); background: var(--bg-hover); }
     .w0lt-tp-stats { font-size: 0.8rem; color: var(--text-muted); margin-left: 4px; }
+    .w0lt-live-banner {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 1180;
+      display: none; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px;
+      background: #dc2626; color: #fff; font-size: 0.8rem; font-weight: 800;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .w0lt-live-banner.show { display: flex; }
+    .w0lt-task-banner {
+      position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 1140;
+      display: none; align-items: center; gap: 10px; padding: 6px 14px; border-radius: 999px;
+      background: var(--bg-panel); color: var(--text); border: 1px solid var(--accent2);
+      font-size: 0.78rem; font-weight: 700; box-shadow: var(--shadow);
+    }
+    .w0lt-task-banner.show { display: flex; }
   `;
   document.head.appendChild(style);
 
@@ -57,6 +74,84 @@
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) closeModal();
   });
+
+  const liveBanner = document.createElement("div");
+  liveBanner.className = "w0lt-live-banner";
+  document.body.appendChild(liveBanner);
+
+  const taskBanner = document.createElement("div");
+  taskBanner.className = "w0lt-task-banner";
+  document.body.appendChild(taskBanner);
+
+  function stopLiveEdit() {
+    if (liveEditTimer) {
+      clearInterval(liveEditTimer);
+      liveEditTimer = null;
+    }
+    liveEditMember = null;
+    liveEditLastHash = "";
+    liveBanner.classList.remove("show");
+  }
+
+  async function startLiveEdit(memberId, label) {
+    if (!activeClass) return;
+    stopLiveEdit();
+    try {
+      const res = await api(`/classes/${activeClass.code}/member/${memberId}`);
+      if (res.member && res.member.snapshot) {
+        applyRemoteSnapshot(res.member.snapshot, `🔴 Okul No ${label} ile canlı bağlantı kuruldu!`);
+      } else {
+        toast(`🔴 Okul No ${label} ile canlı bağlantı kuruldu! Düzenlemelerin öğrencinin ekranına gidecek.`);
+      }
+      liveEditMember = { id: memberId, label };
+      liveEditLastHash = JSON.stringify(getSnapshot() || {});
+      addLog("Canlı bağlan ve düzenle başladı: Okul No " + label);
+      closeModal();
+
+      liveBanner.innerHTML = `
+        <span>🔴 CANLI DÜZENLEME — Okul No: ${escapeHtml(label)}</span>
+        <button class="btn btn-sm" style="background:#fff;color:#111;border:none" id="w0ltStopLiveEdit" type="button">✕ Bağlantıyı Kes</button>
+      `;
+      liveBanner.classList.add("show");
+      liveBanner.querySelector("#w0ltStopLiveEdit").onclick = () => {
+        addLog("Canlı bağlantı kesildi: Okul No " + label);
+        stopLiveEdit();
+        toast("Canlı bağlantı kesildi.");
+      };
+
+      liveEditTimer = setInterval(async () => {
+        if (!liveEditMember || !activeClass) return stopLiveEdit();
+        const snap = getSnapshot();
+        if (!snap) return;
+        const hash = JSON.stringify(snap);
+        if (hash !== liveEditLastHash) {
+          liveEditLastHash = hash;
+          await api("/classes/" + activeClass.code + "/assign", {
+            method: "POST",
+            body: JSON.stringify({ memberId: liveEditMember.id, snapshot: snap }),
+          }).catch(() => {});
+        }
+      }, 1500);
+    } catch (err) {
+      toast(err.message, "warn");
+    }
+  }
+
+  function updateTaskBanner(taskText, timerEnd) {
+    const remMs = timerEnd ? Math.max(0, timerEnd - Date.now()) : 0;
+    if (!taskText && !remMs) {
+      taskBanner.classList.remove("show");
+      return;
+    }
+    const mins = Math.floor(remMs / 60000);
+    const secs = Math.floor((remMs % 60000) / 1000);
+    const timeStr = timerEnd ? (remMs > 0 ? `⏱️ ${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}` : "⏱️ Süre doldu!") : "";
+    taskBanner.innerHTML = `
+      ${taskText ? `<span>🎯 ${escapeHtml(taskText)}</span>` : ""}
+      ${timeStr ? `<span style="color:var(--accent2)">${timeStr}</span>` : ""}
+    `;
+    taskBanner.classList.add("show");
+  }
 
   function closeModal() {
     backdrop.classList.remove("open");
@@ -194,6 +289,7 @@
             }
             applyRemotePolicy(eff);
           }
+          if (st.class) updateTaskBanner(st.class.taskText, st.class.timerEnd);
           if (st.assignedSnapshot && st.assignedVersion > assignedVer) {
             assignedVer = st.assignedVersion;
             applyRemoteSnapshot(st.assignedSnapshot, "📢 Öğretmen senin için yeni proje ayarladı!");
@@ -218,6 +314,8 @@
   }
 
   function leaveClass() {
+    stopLiveEdit();
+    taskBanner.classList.remove("show");
     activeClass = null;
     assignedVer = 0;
     broadcastVer = 0;
@@ -672,9 +770,11 @@
               ${m.hand_raised ? `<button class="w0lt-tp-pill" data-act="clearhand" type="button">✋ İndir</button>` : ""}
               <button class="w0lt-tp-pill" data-act="perm" type="button">${m.is_allowed ? "🔒 İznini al" : "🔓 İzin ver"}</button>
               <button class="w0lt-tp-pill" data-act="view" type="button">👁️ Aç</button>
-              <button class="w0lt-tp-pill active" data-act="assign" type="button">📤 Proje ata</button>
+              <button class="w0lt-tp-pill active" data-act="liveedit" type="button">🔗 Canlı bağlan düzenle</button>
+              <button class="w0lt-tp-pill" data-act="assign" type="button">📤 Proje ata</button>
             </div>
           `;
+          row.querySelector("[data-act=liveedit]").onclick = () => startLiveEdit(m.id, label);
           row.querySelector("[data-act=grade]").onchange = async (e) => {
             const val = e.target.value;
             await api("/classes/" + activeClass.code + "/assign", {
@@ -735,7 +835,17 @@
         content.appendChild(list);
       }
     } else if (teacherTab === "task") {
+      const curTask = (st.class && st.class.taskText) || "";
       content.innerHTML = `
+        <div style="padding:12px;border-radius:10px;background:var(--bg-elev);border:1px solid var(--border);margin-bottom:10px">
+          <div style="font-weight:700;margin-bottom:8px">🎯 Görev &amp; Süre Ayarla</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <input class="w0lt-tp-input" id="tpTaskText" style="flex:1;min-width:220px" value="${escapeHtml(curTask)}" placeholder="Görev açıklaması (ör. 13. pine LED bağla ve yak)" />
+            <input class="w0lt-tp-input" id="tpTaskMins" type="number" min="0" max="180" style="width:110px" placeholder="Süre (dk)" />
+            <button class="w0lt-tp-pill active" id="tpTaskStart" type="button">▶ Görevi Başlat</button>
+            <button class="w0lt-tp-pill" id="tpTaskClear" type="button">✕ Temizle</button>
+          </div>
+        </div>
         <div style="padding:12px;border-radius:10px;background:var(--bg-elev);border:1px solid var(--border)">
           <div style="font-weight:700;margin-bottom:8px">Sınıf Kısıtlamaları</div>
           <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:10px;font-size:0.82rem">
@@ -746,6 +856,27 @@
           <button class="w0lt-tp-pill active" id="tpSavePolicy" type="button">🔒 Kısıtlamaları Uygula</button>
         </div>
       `;
+      content.querySelector("#tpTaskStart").onclick = async () => {
+        const txt = content.querySelector("#tpTaskText").value.trim();
+        const mins = Number(content.querySelector("#tpTaskMins").value || 0);
+        const timerEnd = mins > 0 ? Date.now() + mins * 60000 : 0;
+        await api("/classes/" + activeClass.code + "/assign", {
+          method: "POST",
+          body: JSON.stringify({ taskText: txt, timerEnd }),
+        });
+        updateTaskBanner(txt, timerEnd);
+        addLog("Görev başlatıldı: " + (txt || "Süreli görev"));
+        toast("Görev ve süre sınıfa gönderildi!");
+      };
+      content.querySelector("#tpTaskClear").onclick = async () => {
+        await api("/classes/" + activeClass.code + "/assign", {
+          method: "POST",
+          body: JSON.stringify({ taskText: "", timerEnd: 0 }),
+        });
+        updateTaskBanner("", 0);
+        toast("Görev temizlendi.");
+        renderTeacherPanel(false);
+      };
       content.querySelector("#tpSavePolicy").onclick = async () => {
         const nextPolicy = {
           ...policy,
